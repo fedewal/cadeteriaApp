@@ -93,12 +93,30 @@ public class UbicacionService extends Service {
      *
      * El mapa del centro de mando no pierde nada: muestra el último punto, que
      * es justamente donde está. Un teléfono sin ese sensor sigue como antes.
+     *
+     * 3 minutos desde la 0.12.0 (eran 5): en cada visita el GPS quedaba
+     * prendido 5 minutos de más, y adentro de la casa del cliente es cuando
+     * más gasta buscando señal.
      */
-    private static final long QUIETO_MS = 5 * 60_000L;
+    private static final long QUIETO_MS = 3 * 60_000L;
     private static final float RADIO_QUIETO_M = 40f;
     /** Quieto y sin puntos nuevos, la tanda (que lleva la salud) sale cada 5
      *  minutos y no cada 1: despertar la radio también gasta. */
     private static final long LATIDO_QUIETO_MS = 5 * 60_000L;
+
+    /*
+     * GPS SOLO ALREDEDOR DE LAS VISITAS (0.12.0, 2026-11-30). El servidor dice
+     * en cada tanda (`X-Jornada`, el mismo contrato que vendedoresApp) si el
+     * cadete está entre 2 h antes y 2 h después de alguna visita suya. Fuera de
+     * eso, GPS y sensor de movimiento apagados: manejar de noche o el domingo ya
+     * no lo prende. Un horario fijo no servía: con horas extra o giras se trabaja
+     * fuera de él, y lo que manda es la agenda.
+     */
+    /** Lo que dijo el servidor en la última tanda. Arranca en true: sin saber,
+     *  es mejor tomar puntos que perder el arranque de una visita. */
+    private volatile boolean enJornada = true;
+    /** Fuera de las visitas sólo se late cada 15 min para enterarse si empezó. */
+    private static final long LATIDO_FUERA_MS = 15 * 60_000L;
 
     private SensorManager sensores;
     private Sensor movimiento;
@@ -140,8 +158,10 @@ public class UbicacionService extends Service {
             synchronized (pendientes) {
                 sinNada = pendientes.isEmpty();
             }
-            if (!(quieto && sinNada
-                    && System.currentTimeMillis() - ultimoEnvioMs < LATIDO_QUIETO_MS)) {
+            long desde = System.currentTimeMillis() - ultimoEnvioMs;
+            boolean saltear = (!enJornada && desde < LATIDO_FUERA_MS)
+                    || (quieto && sinNada && desde < LATIDO_QUIETO_MS);
+            if (!saltear) {
                 enviarTanda();
             }
             reloj.postDelayed(this, ENVIO_MS);
@@ -222,9 +242,9 @@ public class UbicacionService extends Service {
         reloj.postDelayed(cadaMinuto, ENVIO_MS);
     }
 
-    /** Cada minuto: ¿hace 5 que no se mueve, o que el GPS no encuentra nada? */
+    /** Cada minuto: ¿hace 3 que no se mueve, o que el GPS no encuentra nada? */
     private void revisarQuietud() {
-        if (quieto || movimiento == null) {
+        if (!enJornada || quieto || movimiento == null) {
             return;
         }
         long ahora = System.currentTimeMillis();
@@ -254,7 +274,7 @@ public class UbicacionService extends Service {
     }
 
     private void despertar() {
-        if (!quieto) {
+        if (!enJornada || !quieto) {
             return;
         }
         quieto = false;
@@ -262,6 +282,32 @@ public class UbicacionService extends Service {
         gpsDesdeMs = System.currentTimeMillis();
         pedirA(LocationManager.GPS_PROVIDER);
         Log.i(TAG, "en movimiento: GPS prendido");
+    }
+
+    /** Fuera de las visitas: GPS apagado y sin sensor de movimiento (no hay
+     *  nada que seguir). Al volver: GPS prendido en el acto. */
+    private void cambiarJornada(boolean ahora) {
+        if (ahora == enJornada) {
+            return;
+        }
+        enJornada = ahora;
+        if (!ahora) {
+            if (sensores != null && movimiento != null) {
+                sensores.cancelTriggerSensor(alMoverse, movimiento);
+            }
+            quieto = false;
+            try {
+                gestor.removeUpdates(oyente);
+            } catch (SecurityException e) {
+                Log.w(TAG, "no se pudo soltar el GPS", e);
+            }
+            Log.i(TAG, "sin visitas cerca: GPS apagado");
+        } else {
+            ancla = null;
+            gpsDesdeMs = System.currentTimeMillis();
+            pedirA(LocationManager.GPS_PROVIDER);
+            Log.i(TAG, "con visitas cerca: GPS prendido");
+        }
     }
 
     private void pedirA(String proveedor) {
@@ -279,6 +325,9 @@ public class UbicacionService extends Service {
     private void anotar(Location punto) {
         if (!LocationManager.GPS_PROVIDER.equals(punto.getProvider())) {
             return;  // sólo GPS: ver el comentario de pedirA en onCreate
+        }
+        if (!enJornada) {
+            return;
         }
         ultimoPuntoMs = punto.getTime();
         long ahora = System.currentTimeMillis();
@@ -375,6 +424,16 @@ public class UbicacionService extends Service {
                         salida.write(cuerpo.getBytes(StandardCharsets.UTF_8));
                     }
                     int codigo = con.getResponseCode();
+                    String jornada = con.getHeaderField("X-Jornada");
+                    if (jornada != null) {
+                        final boolean ahora = "1".equals(jornada);
+                        reloj.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                cambiarJornada(ahora);
+                            }
+                        });
+                    }
                     // 302 = sesión vencida y 5xx = servidor caído: la tanda
                     // espera (hasta el techo del buffer). Otro 4xx (un 403 a
                     // quien entró pero no es vendedor/cadete activo) no se

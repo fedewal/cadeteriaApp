@@ -62,6 +62,12 @@ visita.
   repetidos. Es un servicio **aparte** de `AvisosService` (`dataSync`), con su
   propio canal de notificación: sin permiso de ubicación los avisos siguen
   andando. `ArranqueReceiver` levanta los dos al reiniciar el teléfono.
+  Para cuidar la batería el GPS se apaga a los 3 minutos sin moverse (vuelve con
+  el sensor de movimiento) y, desde la 0.12.0, **fuera de las visitas**: el
+  servidor contesta cada tanda con `X-Jornada` (`1` = entre 2 h antes y 2 h
+  después de alguna visita del cadete, `0` = no). Con `0` la app suelta el GPS y
+  el sensor y vuelve a preguntar cada 15 minutos. Es el mismo contrato que
+  vendedoresApp.
 - **`Actualizaciones`** — pregunta a la API de Releases de GitHub al abrir y al
   volver al frente (cada 15 minutos como mucho). Es obligatoria: el cartel no
   se cierra, la app baja el APK (`DownloadManager`) y el instalador del sistema
