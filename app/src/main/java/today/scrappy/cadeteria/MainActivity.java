@@ -15,11 +15,11 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.Settings;
-import android.util.TypedValue;
 import android.view.View;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -27,8 +27,6 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -116,8 +114,6 @@ public class MainActivity extends Activity {
     static volatile String chatEnPantalla;
 
     private WebView web;
-    /** El cartel rojo de arriba (ver `revisarSalud`). */
-    private TextView cartelSalud;
 
     /**
      * El pedido de la página que quedó esperando a que Android conteste.
@@ -148,28 +144,12 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(AZUL);
 
         web = new WebView(this);
-        // El cartel rojo arriba de la página cuando algo impide que la
-        // ubicación llegue (ver `revisarSalud`). Es nativo porque lo que revisa
-        // sólo lo sabe el teléfono; lleva a la sección de Salud.
-        cartelSalud = new TextView(this);
-        cartelSalud.setBackgroundColor(0xFFD63C3C);
-        cartelSalud.setTextColor(0xFFFFFFFF);
-        cartelSalud.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        int pad = Math.round(12 * getResources().getDisplayMetrics().density);
-        cartelSalud.setPadding(pad, pad, pad, pad);
-        cartelSalud.setVisibility(View.GONE);
-        cartelSalud.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, SaludActivity.class));
-            }
-        });
-        LinearLayout raiz = new LinearLayout(this);
-        raiz.setOrientation(LinearLayout.VERTICAL);
-        raiz.addView(cartelSalud);
-        raiz.addView(web, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        setContentView(raiz);
+        // El aviso de que la ubicación no llega lo dibuja la página, en su
+        // cabecera, con cruz y una vez por día (Federico, 14/12): el cartel
+        // nativo quedaba arriba de la cabecera, sin cerrarse. Lo que revisa
+        // sólo lo sabe el teléfono: la página lo pregunta a `CadeteriaApp`.
+        web.addJavascriptInterface(new Puente(), "CadeteriaApp");
+        setContentView(web);
 
         WebSettings ajustes = web.getSettings();
         ajustes.setJavaScriptEnabled(true);
@@ -343,30 +323,25 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Muestra el cartel rojo si algo impide que la ubicación llegue, y lo
-     * esconde si ya está todo bien. Se revisa en cada vuelta al frente: la
-     * persona va a los ajustes, lo arregla, y al volver el cartel no está.
+     * Le pide a la página que vuelva a mirar el aviso de Salud. Se llama en cada
+     * vuelta al frente: la persona va a los ajustes, lo arregla, y al volver el
+     * aviso no está.
      */
     private void revisarSalud() {
-        List<Salud.Item> mal;
-        try {
-            mal = Salud.criticosFallando(this);
-        } catch (Exception e) {
-            // El cartel es una ayuda: si revisar falla, la app sigue igual.
-            cartelSalud.setVisibility(View.GONE);
-            return;
+        web.evaluateJavascript("window.revisarAvisoSalud && revisarAvisoSalud()", null);
+    }
+
+    /** Lo que la página le pregunta al teléfono (`window.CadeteriaApp`). */
+    private final class Puente {
+        /** Cuántos chequeos críticos de Salud fallan. Si revisar falla, 0: el aviso es una ayuda. */
+        @JavascriptInterface
+        public int saludProblemas() {
+            try {
+                return Salud.criticosFallando(MainActivity.this).size();
+            } catch (Exception e) {
+                return 0;
+            }
         }
-        if (mal.isEmpty()) {
-            cartelSalud.setVisibility(View.GONE);
-            return;
-        }
-        // Genérico a propósito: los títulos de los chequeos están en positivo
-        // ("Ahorro de batería apagado") y citarlos acá diría lo contrario de lo
-        // que pasa. El detalle está en la sección.
-        cartelSalud.setText("⚠  Tu ubicación no llega al centro de mando ("
-                + mal.size() + (mal.size() == 1 ? " cosa" : " cosas")
-                + " para arreglar). Tocá acá.");
-        cartelSalud.setVisibility(View.VISIBLE);
     }
 
     @Override
