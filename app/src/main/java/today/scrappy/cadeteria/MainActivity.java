@@ -544,7 +544,7 @@ public class MainActivity extends Activity {
         if (camara != null && fotoParams != null && fotoParams.isCaptureEnabled()) {
             abrir = camara;
         } else {
-            abrir = Intent.createChooser(galeria, "Foto del equipo");
+            abrir = Intent.createChooser(galeria, "Elegí una foto");
             if (camara != null) {
                 abrir.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camara});
             }
