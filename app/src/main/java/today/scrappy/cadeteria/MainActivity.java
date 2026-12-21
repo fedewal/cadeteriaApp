@@ -19,6 +19,7 @@ import android.view.View;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -44,7 +45,8 @@ import java.util.List;
  * cerrar un evento, el MICRÓFONO, para las notas de voz del reporte de errores
  * (los dos se piden cuando la pantalla los usa, no al instalar), y la
  * UBICACIÓN, para el mapa del centro de mando ({@link UbicacionService}, el
- * mismo seguimiento que vendedoresApp). La ubicación se pide al abrir,
+ * mismo seguimiento que vendedoresApp) y para que la página avise si el equipo
+ * que se abre es de una visita que está lejos. La ubicación se pide al abrir,
  * encadenada con las notificaciones: ubicación → notificaciones → segundo
  * plano.
  */
@@ -209,6 +211,24 @@ public class MainActivity extends Activity {
                 recursosPedidos = null;
             }
 
+            /**
+             * La página pregunta dónde está el teléfono al abrir un equipo, para
+             * avisar si es lejos de esa visita (Federico, 21/12/2026). Se contesta
+             * con el permiso que la app ya tiene por el seguimiento; sin él, no, y
+             * la página sigue sin decir nada. Si acá no se contesta, el pedido
+             * queda colgado: por eso hasta la 1.0.1 la página no lo hace.
+             */
+            @Override
+            public void onGeolocationPermissionsShowPrompt(
+                    String origen, GeolocationPermissions.Callback respuesta) {
+                boolean dar = esNuestra(Uri.parse(origen))
+                        && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED;
+                // `false`: no se recuerda. Un "no" guardado sobreviviría a que el
+                // técnico conceda el permiso después.
+                respuesta.invoke(origen, dar, false);
+            }
+
             @Override
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
@@ -323,9 +343,9 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Le pide a la página que vuelva a mirar el aviso de Salud. Se llama en cada
-     * vuelta al frente: la persona va a los ajustes, lo arregla, y al volver el
-     * aviso no está.
+     * Le pide a la página que vuelva a mirar los permisos (el cartel que traba la
+     * app mientras falte uno). Se llama en cada vuelta al frente: la persona va a
+     * los ajustes, lo arregla, y al volver el cartel no está.
      */
     private void revisarSalud() {
         web.evaluateJavascript("window.revisarAvisoSalud && revisarAvisoSalud()", null);
@@ -333,7 +353,7 @@ public class MainActivity extends Activity {
 
     /** Lo que la página le pregunta al teléfono (`window.CadeteriaApp`). */
     private final class Puente {
-        /** Cuántos chequeos críticos de Salud fallan. Si revisar falla, 0: el aviso es una ayuda. */
+        /** Cuántos chequeos críticos de Salud fallan. Si revisar falla, 0: no se traba a nadie por un error nuestro. */
         @JavascriptInterface
         public int saludProblemas() {
             try {

@@ -27,8 +27,9 @@ import java.util.List;
  * ubicación apagada, el permiso en "mientras se usa" o la optimización de
  * batería de Samsung.
  *
- * <p>Lo usan tres lugares: {@link SaludActivity} (la sección), el cartel rojo
- * de {@link MainActivity} (sólo lo {@link Item#critico crítico}) y
+ * <p>Lo usan tres lugares: {@link SaludActivity} (la sección), el cartel de la
+ * página que traba la app mientras falle algo {@link Item#critico crítico} (se
+ * lo cuenta {@link MainActivity}) y
  * {@link UbicacionService}, que manda {@link #paraElServidor} al centro de
  * mando para que el mapa diga POR QUÉ no llega la ubicación.
  *
@@ -43,7 +44,11 @@ final class Salud {
         final String titulo;
         final boolean ok;
         final String detalle;
-        /** Crítico = sin esto la ubicación no llega al centro de mando. */
+        /**
+         * Crítico = sin esto la app no se usa: la ubicación no llega al centro
+         * de mando, no se puede escanear una serie o no se ven los avisos. La
+         * página traba hasta que esté bien (Federico, 21/12/2026).
+         */
         final boolean critico;
         /** Adónde ir si Android ya no deja preguntar (o no es un permiso). */
         final Intent arreglar;
@@ -148,13 +153,13 @@ final class Salud {
                 avisos ? "Activadas."
                         : "Sin notificaciones no te enterás cuando administración "
                           + "contesta un pedido.",
-                false, ajustesAvisos, permisoAvisos, "las notificaciones"));
+                true, ajustesAvisos, permisoAvisos, "las notificaciones"));
 
         boolean camara = concedido(c, Manifest.permission.CAMERA);
         items.add(new Item("camara", "Cámara", camara,
                 camara ? "Concedida."
-                        : "Todavía no. Se pide la primera vez que escaneás una serie.",
-                false, ajustesApp, new String[]{Manifest.permission.CAMERA}, "la cámara"));
+                        : "Sin la cámara no podés escanear las series ni sacar fotos.",
+                true, ajustesApp, new String[]{Manifest.permission.CAMERA}, "la cámara"));
 
         boolean micro = concedido(c, Manifest.permission.RECORD_AUDIO);
         items.add(new Item("microfono", "Micrófono", micro,
@@ -187,7 +192,7 @@ final class Salud {
         return items;
     }
 
-    /** Lo crítico que está mal, para el cartel rojo. Vacío si todo bien. */
+    /** Lo crítico que está mal, para el cartel que traba. Vacío si todo bien. */
     static List<Item> criticosFallando(Context c) {
         List<Item> mal = new ArrayList<>();
         for (Item i : revisar(c)) {

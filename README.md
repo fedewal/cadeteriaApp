@@ -104,6 +104,17 @@ visita.
     `Actualizaciones`, para que el cartel obligatorio no corte un cierre a la
     mitad. Pasado eso (y siempre al abrir la app) se chequea como siempre.
 
+- **Ubicación para la página** (1.1.0) — al abrir un equipo, la página pide
+  `navigator.geolocation` y el servidor avisa si el teléfono está lejos de esa
+  visita. `onGeolocationPermissionsShowPrompt` la da sólo a nuestro sitio y sólo
+  si la app ya tiene el permiso de ubicación. El servidor no la pide a un APK
+  anterior (`version_app.da_ubicacion` en el back).
+- **Permisos obligatorios** — mientras falle algo crítico de Salud
+  (`saludProblemas()`), la página traba la app con un cartel que lleva a
+  `scrappy://salud` y se va solo al volver con todo bien (`_permisos.html` en el
+  back). Crítico: ubicación precisa y todo el tiempo, GPS prendido, sin ahorro de
+  batería ni límite para la app y, desde la 1.1.0, cámara y notificaciones.
+
 No hay ninguna credencial dentro del APK: la autenticación es la cookie de
 sesión del propio WebView. Eso es lo que permite que este repo sea público.
 
