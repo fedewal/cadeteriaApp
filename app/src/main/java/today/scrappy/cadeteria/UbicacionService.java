@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.webkit.CookieManager;
 
@@ -116,7 +117,17 @@ public class UbicacionService extends Service {
      * Abrir la app también lo prende (onStartCommand).
      */
     private static final long SONDA_CADA_MS = 5 * 60_000L;
-    private static final long SONDA_SIN_SENAL_MS = 60_000L;
+    /*
+     * 1.1.2 (2026-12-22): Damián manejó 85 km con la 1.1.1 sin un solo punto, y en el
+     * servidor no se sabía si la sonda corría y no enganchaba o si no corría. Lo más
+     * probable: la sonda tenía 1 minuto y nada mantenía despierto al teléfono, que
+     * dormido para el reloj de la app. Ahora tiene 2 minutos despierto (`despierto`) y
+     * mira también la ubicación por red: un punto de red NUNCA se manda (ver pedirA en
+     * onCreate), solo dice si se movió más de RADIO_RED_M, que es más que el peor salto
+     * de WiFi medido (1,5 km). Lo que pase queda en el DIAGNÓSTICO.
+     */
+    private static final long SONDA_SIN_SENAL_MS = 2 * 60_000L;
+    private static final float RADIO_RED_M = 2000f;
 
     /*
      * GPS SOLO ALREDEDOR DE LAS VISITAS (0.12.0, 2026-11-30). El servidor dice
@@ -144,6 +155,16 @@ public class UbicacionService extends Service {
     private long ultimoFixMs;
     private long gpsDesdeMs;
     private long ultimoEnvioMs;
+    private PowerManager energia;
+    /** Despierto durante la sonda: sin esto el teléfono se duerme con el GPS buscando. */
+    private PowerManager.WakeLock despierto;
+    /*
+     * DIAGNÓSTICO (1.1.2): qué hizo el GPS (cada sonda y cómo terminó, cuándo se durmió y
+     * por qué, cuándo volvió) viaja con la tanda en `gps` y el servidor lo anota en su
+     * log. Como los puntos: si la tanda no llega, vuelve al buffer.
+     */
+    private final ArrayList<JSONObject> eventos = new ArrayList<>();
+    private static final int MAX_EVENTOS = 100;
     private final TriggerEventListener alMoverse = new TriggerEventListener() {
         @Override
         public void onTrigger(TriggerEvent evento) {
@@ -151,7 +172,7 @@ public class UbicacionService extends Service {
             reloj.post(new Runnable() {
                 @Override
                 public void run() {
-                    despertar();
+                    despertar("sensor de movimiento");
                 }
             });
         }
@@ -232,6 +253,9 @@ public class UbicacionService extends Service {
         }
 
         gestor = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        energia = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        despierto = energia.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cadeteria:sonda");
+        despierto.setReferenceCounted(false);
         oyente = new LocationListener() {
             @Override
             public void onLocationChanged(Location punto) {
@@ -261,6 +285,7 @@ public class UbicacionService extends Service {
         gpsDesdeMs = System.currentTimeMillis();
         pedirA(LocationManager.GPS_PROVIDER);
         reloj.postDelayed(cadaMinuto, ENVIO_MS);
+        evento("servicio", movimiento == null ? "sin sensor de movimiento" : null);
     }
 
     /** Cada minuto: ¿hace 3 que no se mueve, o que el GPS no encuentra nada? */
@@ -274,18 +299,24 @@ public class UbicacionService extends Service {
         boolean sinSenal = ahora - Math.max(ultimoFixMs, gpsDesdeMs)
                 >= (sondeando ? SONDA_SIN_SENAL_MS : QUIETO_MS);
         if (sinMoverse || sinSenal) {
-            dormir();
+            dormir(sondeando ? "sonda sin señal en " + (ahora - gpsDesdeMs) / 1000 + " s"
+                    : sinMoverse ? "sin moverse" : "sin señal");
         }
     }
 
-    private void dormir() {
+    private void dormir(String motivo) {
         sondeando = false;
+        soltarDespierto();
         try {
             if (!sensores.requestTriggerSensor(alMoverse, movimiento)) {
+                evento("sensor no armado", motivo);
+                soloGps();
                 return;  // no se pudo armar: mejor seguir con el GPS prendido
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "no se pudo armar el sensor de movimiento", e);
+            evento("sensor no armado", motivo);
+            soloGps();
             return;
         }
         quieto = true;
@@ -295,10 +326,10 @@ public class UbicacionService extends Service {
         } catch (SecurityException e) {
             Log.w(TAG, "no se pudo soltar el GPS", e);
         }
-        Log.i(TAG, "quieto: GPS apagado hasta que se mueva");
+        evento("quieto", motivo);
     }
 
-    private void despertar() {
+    private void despertar(String por) {
         if (!enJornada || !quieto) {
             return;
         }
@@ -307,7 +338,7 @@ public class UbicacionService extends Service {
         ancla = null;
         gpsDesdeMs = System.currentTimeMillis();
         pedirA(LocationManager.GPS_PROVIDER);
-        Log.i(TAG, "en movimiento: GPS prendido");
+        evento("despierto", por);
     }
 
     /** Quieto: el GPS se prende para un punto, con el ancla de la quietud. */
@@ -316,8 +347,62 @@ public class UbicacionService extends Service {
         quieto = false;
         sondeando = true;
         gpsDesdeMs = System.currentTimeMillis();
+        despierto.acquire(SONDA_SIN_SENAL_MS + 60_000L);  // con techo: nunca queda tomado
         pedirA(LocationManager.GPS_PROVIDER);
-        Log.i(TAG, "sonda: GPS prendido para ver si se movió");
+        pedirA(LocationManager.NETWORK_PROVIDER);
+        evento("sonda", gestor.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                ? null : "GPS del teléfono apagado");
+    }
+
+    /** La sonda vio que se movió: GPS como siempre, sin la red. */
+    private void seMovioEnSonda(String como) {
+        sondeando = false;
+        gpsDesdeMs = System.currentTimeMillis();  // 3 minutos para engancharse, como siempre
+        soltarDespierto();
+        soloGps();
+        evento("sonda se movió", como);
+    }
+
+    /** Suelta la red (y todo) y vuelve a pedir solo GPS. */
+    private void soloGps() {
+        try {
+            gestor.removeUpdates(oyente);
+        } catch (SecurityException e) {
+            Log.w(TAG, "no se pudo soltar la red", e);
+        }
+        pedirA(LocationManager.GPS_PROVIDER);
+    }
+
+    private void soltarDespierto() {
+        if (despierto != null && despierto.isHeld()) {
+            despierto.release();
+        }
+    }
+
+    /** Anota un evento para el diagnóstico (ver DIAGNÓSTICO) y en el logcat. */
+    private void evento(String que, String detalle) {
+        Log.i(TAG, que + (detalle == null ? "" : ": " + detalle));
+        try {
+            JSONObject e = new JSONObject();
+            e.put("t", System.currentTimeMillis());
+            e.put("e", que);
+            if (detalle != null) {
+                e.put("d", detalle);
+            }
+            if (energia != null) {
+                e.put("idle", energia.isDeviceIdleMode());
+                e.put("pantalla", energia.isInteractive());
+            }
+            synchronized (eventos) {
+                eventos.add(e);
+                int sobran = eventos.size() - MAX_EVENTOS;
+                if (sobran > 0) {
+                    eventos.subList(0, sobran).clear();
+                }
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "no se pudo anotar el evento", ex);
+        }
     }
 
     /** Fuera de las visitas: GPS apagado y sin sensor de movimiento (no hay
@@ -333,17 +418,18 @@ public class UbicacionService extends Service {
             }
             quieto = false;
             sondeando = false;
+            soltarDespierto();
             try {
                 gestor.removeUpdates(oyente);
             } catch (SecurityException e) {
                 Log.w(TAG, "no se pudo soltar el GPS", e);
             }
-            Log.i(TAG, "sin visitas cerca: GPS apagado");
+            evento("jornada", "sin visitas cerca: GPS apagado");
         } else {
             ancla = null;
             gpsDesdeMs = System.currentTimeMillis();
             pedirA(LocationManager.GPS_PROVIDER);
-            Log.i(TAG, "con visitas cerca: GPS prendido");
+            evento("jornada", "con visitas cerca: GPS prendido");
         }
     }
 
@@ -360,6 +446,17 @@ public class UbicacionService extends Service {
     }
 
     private void anotar(Location punto) {
+        if (LocationManager.NETWORK_PROVIDER.equals(punto.getProvider())) {
+            // Solo en la sonda, para saber si se movió: nunca se manda (ver SONDA_SIN_SENAL_MS).
+            if (sondeando && enJornada && ancla != null) {
+                float lejos = punto.distanceTo(ancla);
+                if (lejos > Math.max(RADIO_RED_M, 2 * punto.getAccuracy())) {
+                    seMovioEnSonda("por red, a " + Math.round(lejos) + " m (precisión "
+                            + Math.round(punto.getAccuracy()) + " m)");
+                }
+            }
+            return;
+        }
         if (!LocationManager.GPS_PROVIDER.equals(punto.getProvider())) {
             return;  // sólo GPS: ver el comentario de pedirA en onCreate
         }
@@ -391,11 +488,14 @@ public class UbicacionService extends Service {
         if (sondeando) {
             // El primer punto con el GPS recién prendido suele ser impreciso:
             // moverse es pasar también su precisión, o cada sonda lo dejaría prendido.
+            String donde = (distancia == Float.MAX_VALUE ? "sin punto anterior"
+                    : "a " + Math.round(distancia) + " m") + " (precisión "
+                    + Math.round(punto.getAccuracy()) + " m, en "
+                    + (ahora - gpsDesdeMs) / 1000 + " s)";
             if (distancia > Math.max(RADIO_QUIETO_M, punto.getAccuracy())) {
-                sondeando = false;  // se mueve: sigue prendido como siempre
-                Log.i(TAG, "sonda: se movió, GPS prendido");
+                seMovioEnSonda("por GPS, " + donde);  // sigue prendido como siempre
             } else {
-                dormir();
+                dormir("sonda con punto " + donde);
             }
         }
     }
@@ -420,6 +520,11 @@ public class UbicacionService extends Service {
         synchronized (pendientes) {
             tanda = new ArrayList<>(pendientes);
             pendientes.clear();
+        }
+        final List<JSONObject> diagnostico;
+        synchronized (eventos) {
+            diagnostico = new ArrayList<>(eventos);
+            eventos.clear();
         }
         // Un error revisando la salud NUNCA puede frenar la ubicación: corre en
         // el looper principal, y una excepción acá mataba el proceso entero a
@@ -468,7 +573,9 @@ public class UbicacionService extends Service {
 
                     String cuerpo = "puntos=" + URLEncoder.encode(
                             new JSONArray(tanda).toString(), "UTF-8")
-                            + "&salud=" + URLEncoder.encode(salud, "UTF-8");
+                            + "&salud=" + URLEncoder.encode(salud, "UTF-8")
+                            + "&gps=" + URLEncoder.encode(
+                                    new JSONArray(diagnostico).toString(), "UTF-8");
                     try (OutputStream salida = con.getOutputStream()) {
                         salida.write(cuerpo.getBytes(StandardCharsets.UTF_8));
                     }
@@ -501,6 +608,13 @@ public class UbicacionService extends Service {
                     }
                     if (!llego) {
                         devolver(tanda, true);
+                        synchronized (eventos) {
+                            eventos.addAll(0, diagnostico);
+                            int sobran = eventos.size() - MAX_EVENTOS;
+                            if (sobran > 0) {
+                                eventos.subList(0, sobran).clear();
+                            }
+                        }
                     }
                 }
             }
@@ -522,7 +636,7 @@ public class UbicacionService extends Service {
         // Cada vez que se abre la app (`arrancar` en onResume): GPS prendido,
         // aunque el sensor de movimiento no lo haya despertado (ver SONDA).
         if (quieto) {
-            despertar();
+            despertar("app abierta");
         }
         // Que Android lo vuelva a levantar si lo mata por memoria.
         return START_STICKY;
@@ -531,6 +645,7 @@ public class UbicacionService extends Service {
     @Override
     public void onDestroy() {
         reloj.removeCallbacks(cadaMinuto);
+        soltarDespierto();
         if (sensores != null && movimiento != null) {
             sensores.cancelTriggerSensor(alMoverse, movimiento);
         }

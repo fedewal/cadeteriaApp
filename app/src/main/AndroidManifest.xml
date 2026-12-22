@@ -57,6 +57,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- 1.1.2: el teléfono despierto durante la sonda del GPS (UbicacionService). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- `tools:remove`: Media3 (ver AchicarVideo) trae androidx.core, que se
          pone como fabrica de TODOS los componentes de la app. Eso correria al
