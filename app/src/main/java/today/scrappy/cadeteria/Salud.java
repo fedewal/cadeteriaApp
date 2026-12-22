@@ -164,9 +164,9 @@ final class Salud {
         boolean micro = concedido(c, Manifest.permission.RECORD_AUDIO);
         items.add(new Item("microfono", "Micrófono", micro,
                 micro ? "Concedido."
-                        : "Todavía no. Se pide la primera vez que grabás una nota de voz "
-                          + "en un reporte de error.",
-                false, ajustesApp, new String[]{Manifest.permission.RECORD_AUDIO},
+                        : "Sin el micrófono no podés mandar audios en los pedidos ni en "
+                          + "los reportes de error.",
+                true, ajustesApp, new String[]{Manifest.permission.RECORD_AUDIO},
                 "el micrófono"));
 
         boolean instalar = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
@@ -175,7 +175,7 @@ final class Salud {
                 instalar ? "La app se puede actualizar sola."
                         : "Hace falta para instalar las versiones nuevas. Activá "
                           + "\"Permitir de esta fuente\".",
-                false, new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                true, new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + c.getPackageName()))));
 
         long ultimo = UbicacionService.ultimoPuntoMs;

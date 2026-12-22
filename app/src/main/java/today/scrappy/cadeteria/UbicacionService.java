@@ -105,6 +105,20 @@ public class UbicacionService extends Service {
     private static final long LATIDO_QUIETO_MS = 5 * 60_000L;
 
     /*
+     * SONDA (1.1.1, 2026-12-21). En el Samsung A17 el sensor de movimiento
+     * significativo no dispara nunca con la app en segundo plano: el GPS de
+     * Damián (desde el 3/12) y de Matías (desde el 9/12) se apagaba a los 3
+     * minutos de abrirse el horario de visitas y no volvía en todo el día
+     * (medido en nginx: el servicio seguía mandando cada 5 minutos, quieto).
+     * Ahora, quieto, cada SONDA_CADA_MS se prende el GPS para un punto: si el
+     * teléfono se movió más de RADIO_QUIETO_M sigue prendido, si no se vuelve
+     * a apagar apenas llega el punto, o a los SONDA_SIN_SENAL_MS sin ninguno.
+     * Abrir la app también lo prende (onStartCommand).
+     */
+    private static final long SONDA_CADA_MS = 5 * 60_000L;
+    private static final long SONDA_SIN_SENAL_MS = 60_000L;
+
+    /*
      * GPS SOLO ALREDEDOR DE LAS VISITAS (0.12.0, 2026-11-30). El servidor dice
      * en cada tanda (`X-Jornada`, el mismo contrato que vendedoresApp) si el
      * cadete está entre 2 h antes y 2 h después de alguna visita suya. Fuera de
@@ -121,6 +135,9 @@ public class UbicacionService extends Service {
     private SensorManager sensores;
     private Sensor movimiento;
     private boolean quieto = false;
+    /** Prendido sólo para ver si se movió (ver SONDA). */
+    private boolean sondeando = false;
+    private long quietoDesdeMs;
     /** Donde empezó la quietud actual y desde cuándo (hora del teléfono). */
     private Location ancla;
     private long anclaDesdeMs;
@@ -154,6 +171,10 @@ public class UbicacionService extends Service {
         @Override
         public void run() {
             revisarQuietud();
+            if (quieto && enJornada
+                    && System.currentTimeMillis() - quietoDesdeMs >= SONDA_CADA_MS) {
+                sondear();
+            }
             boolean sinNada;
             synchronized (pendientes) {
                 sinNada = pendientes.isEmpty();
@@ -248,14 +269,17 @@ public class UbicacionService extends Service {
             return;
         }
         long ahora = System.currentTimeMillis();
-        boolean sinMoverse = ancla != null && ahora - anclaDesdeMs >= QUIETO_MS;
-        boolean sinSenal = ahora - Math.max(ultimoFixMs, gpsDesdeMs) >= QUIETO_MS;
+        // La sonda se rige sólo por su punto (`anotar`) o por SONDA_SIN_SENAL_MS.
+        boolean sinMoverse = !sondeando && ancla != null && ahora - anclaDesdeMs >= QUIETO_MS;
+        boolean sinSenal = ahora - Math.max(ultimoFixMs, gpsDesdeMs)
+                >= (sondeando ? SONDA_SIN_SENAL_MS : QUIETO_MS);
         if (sinMoverse || sinSenal) {
             dormir();
         }
     }
 
     private void dormir() {
+        sondeando = false;
         try {
             if (!sensores.requestTriggerSensor(alMoverse, movimiento)) {
                 return;  // no se pudo armar: mejor seguir con el GPS prendido
@@ -265,6 +289,7 @@ public class UbicacionService extends Service {
             return;
         }
         quieto = true;
+        quietoDesdeMs = System.currentTimeMillis();
         try {
             gestor.removeUpdates(oyente);
         } catch (SecurityException e) {
@@ -278,10 +303,21 @@ public class UbicacionService extends Service {
             return;
         }
         quieto = false;
+        sondeando = false;
         ancla = null;
         gpsDesdeMs = System.currentTimeMillis();
         pedirA(LocationManager.GPS_PROVIDER);
         Log.i(TAG, "en movimiento: GPS prendido");
+    }
+
+    /** Quieto: el GPS se prende para un punto, con el ancla de la quietud. */
+    private void sondear() {
+        sensores.cancelTriggerSensor(alMoverse, movimiento);
+        quieto = false;
+        sondeando = true;
+        gpsDesdeMs = System.currentTimeMillis();
+        pedirA(LocationManager.GPS_PROVIDER);
+        Log.i(TAG, "sonda: GPS prendido para ver si se movió");
     }
 
     /** Fuera de las visitas: GPS apagado y sin sensor de movimiento (no hay
@@ -296,6 +332,7 @@ public class UbicacionService extends Service {
                 sensores.cancelTriggerSensor(alMoverse, movimiento);
             }
             quieto = false;
+            sondeando = false;
             try {
                 gestor.removeUpdates(oyente);
             } catch (SecurityException e) {
@@ -332,7 +369,9 @@ public class UbicacionService extends Service {
         ultimoPuntoMs = punto.getTime();
         long ahora = System.currentTimeMillis();
         ultimoFixMs = ahora;
-        if (ancla == null || punto.distanceTo(ancla) > RADIO_QUIETO_M) {
+        float distancia = ancla == null ? Float.MAX_VALUE : punto.distanceTo(ancla);
+        boolean seMovio = distancia > RADIO_QUIETO_M;
+        if (seMovio) {
             ancla = punto;
             anclaDesdeMs = ahora;
         }
@@ -348,6 +387,16 @@ public class UbicacionService extends Service {
         } catch (Exception e) {
             // put() sólo falla con NaN/Infinity: ese punto no sirve.
             Log.w(TAG, "punto inválido", e);
+        }
+        if (sondeando) {
+            // El primer punto con el GPS recién prendido suele ser impreciso:
+            // moverse es pasar también su precisión, o cada sonda lo dejaría prendido.
+            if (distancia > Math.max(RADIO_QUIETO_M, punto.getAccuracy())) {
+                sondeando = false;  // se mueve: sigue prendido como siempre
+                Log.i(TAG, "sonda: se movió, GPS prendido");
+            } else {
+                dormir();
+            }
         }
     }
 
@@ -470,6 +519,11 @@ public class UbicacionService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Cada vez que se abre la app (`arrancar` en onResume): GPS prendido,
+        // aunque el sensor de movimiento no lo haya despertado (ver SONDA).
+        if (quieto) {
+            despertar();
+        }
         // Que Android lo vuelva a levantar si lo mata por memoria.
         return START_STICKY;
     }

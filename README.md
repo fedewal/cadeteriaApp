@@ -113,7 +113,12 @@ visita.
   (`saludProblemas()`), la página traba la app con un cartel que lleva a
   `scrappy://salud` y se va solo al volver con todo bien (`_permisos.html` en el
   back). Crítico: ubicación precisa y todo el tiempo, GPS prendido, sin ahorro de
-  batería ni límite para la app y, desde la 1.1.0, cámara y notificaciones.
+  batería ni límite para la app, cámara y notificaciones (1.1.0), y micrófono e
+  instalar actualizaciones (1.1.1). Todos los permisos de la app.
+- **GPS que vuelve solo** (1.1.1) — quieto, cada 5 minutos se prende para un
+  punto y sigue prendido si el teléfono se movió más de 40 m. En el Samsung A17
+  el sensor de movimiento no despertaba nunca al GPS. Abrir la app también lo
+  prende.
 
 No hay ninguna credencial dentro del APK: la autenticación es la cookie de
 sesión del propio WebView. Eso es lo que permite que este repo sea público.
